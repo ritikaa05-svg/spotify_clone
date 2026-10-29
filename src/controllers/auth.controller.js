@@ -18,7 +18,10 @@ async function registerUser(req, res) {
     const hash = await bcrypt.hash(password, 10);
 
     const user = await userModel.create({ 
-        username, email, password, role });
+        username, 
+        email, 
+        password: hash, 
+        role });
 
     
     const token = jwt.sign({ 
@@ -30,6 +33,15 @@ async function registerUser(req, res) {
 
   res.status(201).json({
     message: 'User registered successfully',
-    user
-  });
+    user:{
+        id: user._id,
+        username: user.username,
+        email: user.email,
+        role: user.role
+    }
+  })
+
+}
+ module.exports = {
+    registerUser
 }
