@@ -23,5 +23,15 @@ async function registerUser(req, res) {
   } catch (error) {
     return res.status(500).json({ message: 'Internal server error' });
   }
-  const token = jwt.sign({ userId: user._id }, process.env.JWT_SECRET, { expiresIn: '1h' });
-}
+  const token = jwt.sign({ 
+    id: user._id,
+    role: user.role
+  }, process.env.JWT_SECRET)
+
+  res.cookie('token', token)
+
+  res.status(201).json({
+    message: 'User registered successfully',
+    user
+  });
+} 
