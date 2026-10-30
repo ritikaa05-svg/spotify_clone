@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ChevronDown,
@@ -18,6 +18,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import { authApi, musicApi } from './api';
 import './styles.css';
 
 const covers = {
@@ -37,6 +38,19 @@ const tracks = [
   { id: 5, title: 'Dreams', artist: 'Fleetwood Mac', album: 'Rumours', cover: covers.bloom, category: 'Classics', duration: '4:17' },
   { id: 6, title: 'Space Song', artist: 'Beach House', album: 'Depression Cherry', cover: covers.studio, category: 'Classics', duration: '5:20' },
 ];
+
+function normalizeTrack(music) {
+  const artist = typeof music.artist === 'object' ? music.artist?.username : music.artist;
+  return {
+    id: music._id || music.id,
+    title: music.title,
+    artist: artist || 'Unknown artist',
+    album: 'Single',
+    cover: music.cover || covers.pulse,
+    uri: music.uri,
+    duration: music.duration || '—',
+  };
+}
 
 const playlists = [
   { title: 'Daily Mix 1', subtitle: 'A little bit of everything', cover: covers.pulse },
@@ -67,12 +81,12 @@ function Sidebar({ activeView, setActiveView, onCreatePlaylist }) {
   );
 }
 
-function Header({ query, setQuery, onSignIn }) {
+function Header({ query, setQuery, onSignIn, user, onSignOut, onUpload }) {
   return (
     <header className="topbar">
       <div className="history-buttons"><IconButton label="Go back"><ChevronLeft size={20} /></IconButton><IconButton label="Go forward"><ChevronRight size={20} /></IconButton></div>
       <label className="search-box"><Search size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="What do you want to play?" /><kbd>⌘ K</kbd></label>
-      <div className="account-actions"><button className="upgrade-button">Upgrade</button><button className="profile-button" onClick={onSignIn}><span>R</span><ChevronDown size={16} /></button></div>
+      <div className="account-actions">{user?.role === 'artist' && <button className="upgrade-button" onClick={onUpload}>Upload music</button>}{user ? <button className="profile-button" onClick={onSignOut}><span>{user.username?.[0]?.toUpperCase() || 'U'}</span><ChevronDown size={16} /></button> : <button className="upgrade-button" onClick={onSignIn}>Sign in</button>}</div>
     </header>
   );
 }
@@ -109,11 +123,41 @@ function SearchContent({ tracks: visibleTracks, onPlay, currentTrack }) {
 }
 
 function Player({ track, isPlaying, setIsPlaying }) {
-  return <footer className="player"><div className="now-playing">{track ? <><img src={track.cover} alt="" /><div><strong>{track.title}</strong><small>{track.artist}</small></div><IconButton label="Add to liked songs">♡</IconButton></> : <div className="player-placeholder">Choose a song to start listening</div>}</div><div className="player-controls"><div className="control-row"><IconButton label="Shuffle">⌘</IconButton><IconButton label="Previous"><SkipBack size={17} fill="currentColor" /></IconButton><button className="main-play" onClick={() => setIsPlaying(!isPlaying)} aria-label={isPlaying ? 'Pause' : 'Play'}>{isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}</button><IconButton label="Next"><SkipForward size={17} fill="currentColor" /></IconButton><IconButton label="Repeat">↻</IconButton></div><div className="progress-row"><span>0:00</span><div className="progress"><span style={{ width: isPlaying ? '32%' : '0%' }} /></div><span>{track?.duration || '0:00'}</span></div></div><div className="volume-control"><ListMusic size={17} /><Volume2 size={18} /><div className="volume-line"><span /></div></div></footer>;
+  const audioRef = useRef(null);
+  useEffect(() => {
+    if (!audioRef.current || !track?.uri) return;
+    audioRef.current.src = track.uri;
+    if (isPlaying) audioRef.current.play().catch(() => setIsPlaying(false));
+  }, [track, isPlaying, setIsPlaying]);
+  return <footer className="player"><audio ref={audioRef} onEnded={() => setIsPlaying(false)} /><div className="now-playing">{track ? <><img src={track.cover} alt="" /><div><strong>{track.title}</strong><small>{track.artist}</small></div><IconButton label="Add to liked songs">♡</IconButton></> : <div className="player-placeholder">Choose a song to start listening</div>}</div><div className="player-controls"><div className="control-row"><IconButton label="Shuffle">⌘</IconButton><IconButton label="Previous"><SkipBack size={17} fill="currentColor" /></IconButton><button className="main-play" onClick={() => setIsPlaying(!isPlaying)} aria-label={isPlaying ? 'Pause' : 'Play'}>{isPlaying ? <Pause size={18} fill="currentColor" /> : <Play size={18} fill="currentColor" />}</button><IconButton label="Next"><SkipForward size={17} fill="currentColor" /></IconButton><IconButton label="Repeat">↻</IconButton></div><div className="progress-row"><span>0:00</span><div className="progress"><span style={{ width: isPlaying ? '32%' : '0%' }} /></div><span>{track?.duration || '0:00'}</span></div></div><div className="volume-control"><ListMusic size={17} /><Volume2 size={18} /><div className="volume-line"><span /></div></div></footer>;
 }
 
-function AuthModal({ onClose }) {
-  return <div className="modal-backdrop" onClick={onClose}><section className="auth-modal" onClick={(event) => event.stopPropagation()}><IconButton label="Close" className="close-button" onClick={onClose}><X size={20} /></IconButton><span className="brand-mark large">S</span><h2>Welcome to sonora</h2><p>Sign in now to keep your music in sync everywhere.</p><input placeholder="Email or username" /><input placeholder="Password" type="password" /><button className="primary-button">Sign in</button><small>New here? <button>Join Sonora</button></small></section></div>;
+function AuthModal({ onClose, onAuthenticated }) {
+  const [mode, setMode] = useState('login');
+  const [form, setForm] = useState({ username: '', email: '', password: '', role: 'user' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (event) => {
+    event.preventDefault(); setBusy(true); setError('');
+    try {
+      const result = mode === 'login' ? await authApi.login({ username: form.username || undefined, email: form.email || undefined, password: form.password }) : await authApi.register(form);
+      onAuthenticated(result.user); onClose();
+    } catch (requestError) { setError(requestError.message); } finally { setBusy(false); }
+  };
+  return <div className="modal-backdrop" onClick={onClose}><form className="auth-modal" onSubmit={submit} onClick={(event) => event.stopPropagation()}><IconButton label="Close" className="close-button" onClick={onClose}><X size={20} /></IconButton><span className="brand-mark large">S</span><h2>{mode === 'login' ? 'Welcome back' : 'Join sonora'}</h2><p>{mode === 'login' ? 'Sign in to keep your music in sync everywhere.' : 'Create your account and start listening.'}</p>{mode === 'register' && <input required placeholder="Username" value={form.username} onChange={(event) => setForm({ ...form, username: event.target.value })} />}{mode === 'login' && <input placeholder="Email or username" value={form.email || form.username} onChange={(event) => setForm({ ...form, email: event.target.value, username: event.target.value })} />}{mode === 'register' && <input required type="email" placeholder="Email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} />}<input required placeholder="Password" type="password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} />{mode === 'register' && <select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value })}><option value="user">Listener</option><option value="artist">Artist</option></select>}{error && <div className="form-error">{error}</div>}<button className="primary-button" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in' : 'Create account'}</button><small>{mode === 'login' ? 'New here? ' : 'Already have an account? '}<button type="button" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); }}>{mode === 'login' ? 'Join Sonora' : 'Sign in'}</button></small></form></div>;
+}
+
+function UploadModal({ onClose, onUploaded }) {
+  const [title, setTitle] = useState('');
+  const [file, setFile] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const submit = async (event) => {
+    event.preventDefault(); if (!file) return setError('Choose an audio file first.');
+    setBusy(true); setError('');
+    try { const result = await musicApi.upload(title, file); onUploaded(normalizeTrack(result.music)); onClose(); } catch (requestError) { setError(requestError.message); } finally { setBusy(false); }
+  };
+  return <div className="modal-backdrop" onClick={onClose}><form className="auth-modal" onSubmit={submit} onClick={(event) => event.stopPropagation()}><IconButton label="Close" className="close-button" onClick={onClose}><X size={20} /></IconButton><span className="brand-mark large">↑</span><h2>Upload music</h2><p>Share a new track with your listeners.</p><input required placeholder="Track title" value={title} onChange={(event) => setTitle(event.target.value)} /><input required type="file" accept="audio/*" onChange={(event) => setFile(event.target.files[0])} />{error && <div className="form-error">{error}</div>}<button className="primary-button" disabled={busy}>{busy ? 'Uploading…' : 'Upload track'}</button></form></div>;
 }
 
 function App() {
@@ -122,17 +166,28 @@ function App() {
   const [currentTrack, setCurrentTrack] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [showAuth, setShowAuth] = useState(false);
+  const [showUpload, setShowUpload] = useState(false);
+  const [user, setUser] = useState(null);
+  const [serverTracks, setServerTracks] = useState([]);
+  const [loadError, setLoadError] = useState('');
   const [mobileNav, setMobileNav] = useState(false);
-  const filteredTracks = useMemo(() => tracks.filter((track) => `${track.title} ${track.artist} ${track.album}`.toLowerCase().includes(query.toLowerCase())), [query]);
+  useEffect(() => { musicApi.getAll().then((result) => setServerTracks(result.musics.map(normalizeTrack))).catch(() => setLoadError('Sign in to load music from the server.')); }, []);
+  const catalog = serverTracks.length ? serverTracks : tracks;
+  const filteredTracks = useMemo(() => catalog.filter((track) => `${track.title} ${track.artist} ${track.album}`.toLowerCase().includes(query.toLowerCase())), [catalog, query]);
   const playTrack = (track) => { setCurrentTrack(track); setIsPlaying(true); };
-  const createPlaylist = () => window.alert('Playlist creation will be connected to the backend in the next step.');
+  const handleAuthenticated = (authenticatedUser) => {
+    setUser(authenticatedUser);
+    musicApi.getAll().then((result) => { setServerTracks(result.musics.map(normalizeTrack)); setLoadError(''); }).catch((requestError) => setLoadError(requestError.message));
+  };
+  const createPlaylist = () => window.alert('Playlist creation will be connected in a future step.');
 
   return <div className="app-shell">
     <button className="mobile-menu" onClick={() => setMobileNav(!mobileNav)} aria-label="Open menu"><Menu size={22} /></button>
     <div className={mobileNav ? 'sidebar mobile-open' : 'sidebar-mobile-wrap'}><Sidebar activeView={activeView} setActiveView={(view) => { setActiveView(view); setMobileNav(false); }} onCreatePlaylist={createPlaylist} /></div>
-    <div className="main-column"><Header query={query} setQuery={(value) => { setQuery(value); if (value) setActiveView('search'); }} onSignIn={() => setShowAuth(true)} />{activeView === 'search' ? <SearchContent tracks={filteredTracks} onPlay={playTrack} currentTrack={currentTrack} /> : <HomeContent filteredTracks={filteredTracks.length ? filteredTracks : tracks} onPlay={playTrack} currentTrack={currentTrack} onCreatePlaylist={createPlaylist} />}</div>
+    <div className="main-column"><Header query={query} setQuery={(value) => { setQuery(value); if (value) setActiveView('search'); }} user={user} onSignIn={() => setShowAuth(true)} onSignOut={() => setUser(null)} onUpload={() => setShowUpload(true)} />{loadError && !user && <div className="server-notice">{loadError}</div>}{activeView === 'search' ? <SearchContent tracks={filteredTracks} onPlay={playTrack} currentTrack={currentTrack} /> : <HomeContent filteredTracks={filteredTracks.length ? filteredTracks : catalog} onPlay={playTrack} currentTrack={currentTrack} onCreatePlaylist={createPlaylist} />}</div>
     <Player track={currentTrack} isPlaying={isPlaying} setIsPlaying={setIsPlaying} />
-    {showAuth && <AuthModal onClose={() => setShowAuth(false)} />}
+    {showAuth && <AuthModal onClose={() => setShowAuth(false)} onAuthenticated={handleAuthenticated} />}
+    {showUpload && <UploadModal onClose={() => setShowUpload(false)} onUploaded={(track) => { setServerTracks((items) => [track, ...items]); playTrack(track); }} />}
   </div>;
 }
 
